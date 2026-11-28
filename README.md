@@ -1,26 +1,42 @@
-# GüvenliÇek: KVKK Uyumlu ve Çevrimdışı Çalışan Yapay Zeka Destekli Yüz Maskeleme Mobil Kamera Uygulaması
+BlurKayıt: KVKK Uyumlu ve Çevrimdışı Çalışan Yapay Zeka Destekli Gerçek Zamanlı Fotoğraf ve Video Yüz Maskeleme Mobil Kamera Uygulaması
 
-Bu proje, TÜBİTAK 2204-B Ortaokul Öğrencileri Araştırma Projeleri Yarışması kapsamında geliştirilmiştir.
+Bu proje, TÜBİTAK 2204-A Lise Öğrencileri Araştırma Projeleri Yarışması kapsamında geliştirilmiştir.
 
-## 🟢 CANLI DEMO (Uygulamayı Dene)
-Uygulamanın çalışan haline ve offline testine aşağıdaki linkten ulaşabilirsiniz:
-👉 https://guvenli-cek.netlify.app
+🟢 CANLI DEMO (Uygulamayı Dene)
 
-## 🎯 Projenin Amacı
-Sosyal medya paylaşımlarında arka planda kalan üçüncü şahısların mahremiyetini korumak amacıyla; "tanıdık" yüzleri net bırakan, "yabancı" yüzleri ise otomatik olarak maskeleyen (bulanıklaştıran) yapay zeka destekli bir mobil kamera uygulamasıdır.
+Uygulamanın çalışan haline ve çevrimdışı (offline) testine aşağıdaki linkten ulaşabilirsiniz:
+👉 https://blurkayt.netlify.app
 
-## 🚀 Özellikler
-* **Tamamen Çevrimdışı (Offline):** İnternet bağlantısı gerektirmez.
-* **KVKK Uyumlu:** Görüntüler sunucuya gitmez, %100 telefonun içinde işlenir (Client-Side).
-* **Yapay Zeka:** SSD MobileNet V1 ve FaceNet modelleri kullanılmıştır.
-* **PWA Teknolojisi:** Uygulama mağazasına gerek kalmadan kurulabilir.
+🎯 Projenin Amacı
 
-## 📂 Dosya Yapısı
-* `index.html`: Tüm HTML, CSS ve JavaScript kodlarını içerir.
-* `/models`: Yapay zeka ağırlık dosyaları.
-* `sw.js`: Çevrimdışı çalışma (Service Worker) kodları.
-* `face-api.min.js`: Yüz tanıma kütüphanesi.
-* `manifest.json`: Mobil uygulama yapılandırma dosyası.
+Sosyal medya ve dijital iletişim platformlarında yapılan fotoğraf ve video paylaşımlarında arka planda kalan üçüncü şahısların mahremiyetini korumak amacıyla; kullanıcının tanımladığı güvenilir yüzleri net bırakan, tanınmayan kişilerin yüzlerini ise gerçek zamanlı olarak maskeleyen (bulanıklaştıran) yapay zeka destekli ve çevrimdışı çalışan bir mobil kamera uygulamasıdır.
 
-## ⚠️ Yasal Uyarı
-Bu proje eğitim ve araştırma amaçlı geliştirilmiştir.
+🚀 Özellikler
+
+Gerçek Zamanlı Fotoğraf ve Video Maskeleme: Hem fotoğraf çekiminde hem de canlı video kaydında tanınmayan yüzleri anlık olarak gizler.
+
+Tamamen Çevrimdışı (Offline): İlk kurulumdan sonra internet bağlantısı gerektirmez; Service Worker önbellekleme mimarisiyle uçak modunda dahi çalışır.
+
+KVKK Uyumlu (İstemci Tabanlı): Görüntüler ve biyometrik yüz vektörleri hiçbir bulut sunucusuna gönderilmez, %100 cihaz içinde işlenir (On-Device).
+
+Hibrit Yapay Zeka & Çok Açılı Tanıma: SSD MobileNet V1 + Tiny Face Detector hibrit yüz tespiti, 68 noktalı yüz hizalama ve FaceNet (ResNet-34) 128 boyutlu çok açılı kimlik eşleştirme kullanılmıştır.
+
+Çift Katmanlı Temiz Kayıt: Canlı ekranda yardımcı bilgilendirme çerçeveleri gösterilirken, indirilen fotoğraf ve videolarda yalnızca maskeleme efekti yer alır.
+
+PWA Teknolojisi: Uygulama mağazasına gerek kalmadan tarayıcı üzerinden "Ana Ekrana Ekle" seçeneğiyle mobil uygulama olarak kurulabilir.
+
+📂 Dosya Yapısı
+
+index.html: Tüm HTML, CSS ve JavaScript (kamera, yapay zekâ, takip ve maskeleme) kodlarını içerir.
+
+/models: Önceden eğitilmiş yapay zeka ağırlık dosyaları.
+
+sw.js: Çevrimdışı çalışma (Service Worker) önbellekleme kodları.
+
+face-api.min.js: İstemci tabanlı yüz tespit ve tanıma kütüphanesi.
+
+manifest.json: Mobil PWA yapılandırma dosyası.
+
+⚠️ Yasal Uyarı
+
+Bu proje eğitim ve bilimsel araştırma amaçlı geliştirilmiştir.
