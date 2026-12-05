@@ -206,10 +206,6 @@
             color: var(--ios-yellow);
         }
 
-        .ios-pill-btn.unsupported {
-            opacity: 0.42;
-        }
-
         @keyframes pulseDot {
             0%, 100% { opacity: 1; transform: scale(1); }
             50% { opacity: 0.4; transform: scale(0.8); }
@@ -700,9 +696,6 @@
         </div>
 
         <div class="top-toggles">
-            <button id="fpsToggleBtn" class="ios-pill-btn" type="button" title="Kamera FPS ayarı (30 / 60 FPS)" onclick="toggleTargetFps()">
-                30 FPS
-            </button>
             <div class="rate-stepper" title="Saniye başı yüz okuma hızı">
                 <button class="rate-step-btn" type="button" aria-label="Okuma hızını azalt" onclick="changeScanRate(-1)">−</button>
                 <span id="scanRateLabel" class="rate-value">10/sn</span>
@@ -877,11 +870,9 @@
         let cameraMode = 'photo';
         let showFaceBlocks = false;
 
-        // Scan Rate & FPS Controls
-        const SCAN_RATES = [2, 5, 10, 15, 20, 30, 60];
+        // Scan Rate Controls
+        const SCAN_RATES = [2, 5, 10, 15, 20, 30];
         let scanRateIndex = 2; // Default: 10/sn
-        let targetFps = 30;
-        let is60FpsSupported = true;
         let lastScanTime = 0;
 
         // Tracking State
@@ -958,42 +949,26 @@
         }
 
         function getActiveScanRate() {
-            const maxAllowedRate = targetFps === 60 ? 60 : 30;
             const minAllowedRate = cameraMode === 'video' ? 10 : 2;
             const chosen = SCAN_RATES[scanRateIndex] || 10;
-            return Math.min(maxAllowedRate, Math.max(minAllowedRate, chosen));
+            return Math.min(30, Math.max(minAllowedRate, chosen));
         }
 
         function updateScanRateLabel() {
             document.getElementById('scanRateLabel').textContent = `${getActiveScanRate()}/sn`;
         }
 
-        function updateFpsButtonUI() {
-            const btn = document.getElementById('fpsToggleBtn');
-            btn.textContent = `${targetFps} FPS`;
-            btn.classList.toggle('active', targetFps === 60);
-            btn.classList.toggle('unsupported', !is60FpsSupported);
-        }
-
         function changeScanRate(delta) {
             const minRate = cameraMode === 'video' ? 10 : 2;
-            const maxRate = targetFps === 60 ? 60 : 30;
             let nextIndex = scanRateIndex + delta;
 
             while (nextIndex >= 0 && nextIndex < SCAN_RATES.length && SCAN_RATES[nextIndex] < minRate) {
                 nextIndex += delta > 0 ? 1 : -1;
             }
-            while (nextIndex >= 0 && nextIndex < SCAN_RATES.length && SCAN_RATES[nextIndex] > maxRate) {
-                nextIndex -= 1;
-            }
 
             if (nextIndex < 0) nextIndex = 0;
             if (nextIndex >= SCAN_RATES.length) nextIndex = SCAN_RATES.length - 1;
 
-            if (SCAN_RATES[nextIndex] > maxRate) {
-                showToast('60/sn için önce 60 FPS modunu açın');
-                return;
-            }
             if (SCAN_RATES[nextIndex] < minRate) {
                 showToast('Video kaydında en az 10/sn zorunludur');
                 return;
@@ -1002,30 +977,6 @@
             scanRateIndex = nextIndex;
             updateScanRateLabel();
             showToast(`Okuma hızı: ${getActiveScanRate()} kez/sn`);
-        }
-
-        async function toggleTargetFps() {
-            if (isRecording) {
-                showToast('Kayıt sırasında FPS değiştirilemez');
-                return;
-            }
-            if (targetFps === 30) {
-                if (!is60FpsSupported) {
-                    showToast('Bu cihaz/kamera 60 FPS desteklemiyor');
-                    return;
-                }
-                targetFps = 60;
-            } else {
-                targetFps = 30;
-                if (SCAN_RATES[scanRateIndex] > 30) {
-                    scanRateIndex = SCAN_RATES.indexOf(30);
-                }
-            }
-
-            updateFpsButtonUI();
-            updateScanRateLabel();
-            await startCamera();
-            showToast(`Kamera hızı: ${targetFps} FPS`);
         }
 
         // ================= TRUSTED FACES STORAGE =================
@@ -1137,8 +1088,7 @@
                     video: {
                         facingMode: { ideal: facingMode },
                         width: { ideal: 1280 },
-                        height: { ideal: 720 },
-                        frameRate: { ideal: targetFps }
+                        height: { ideal: 720 }
                     }
                 };
 
@@ -1150,7 +1100,7 @@
                         'Kamera zaman aşımı'
                     );
                 } catch (firstErr) {
-                    // Fallback to basic constraints if device rejects frameRate/resolution
+                    // Fallback to basic constraints if device rejects resolution
                     stream = await withTimeout(
                         navigator.mediaDevices.getUserMedia({
                             audio: cameraMode === 'video',
@@ -1171,33 +1121,6 @@
 
                 await withTimeout(videoElement.play(), 4000, 'Video oynatma zaman aşımı');
                 if (session !== cameraSessionId) return;
-
-                // Verify hardware 60 FPS support on active video track
-                const videoTrack = currentStream.getVideoTracks()[0];
-                if (videoTrack) {
-                    const caps = typeof videoTrack.getCapabilities === 'function' ? videoTrack.getCapabilities() : {};
-                    const settings = typeof videoTrack.getSettings === 'function' ? videoTrack.getSettings() : {};
-                    const maxCapFps = caps && caps.frameRate && caps.frameRate.max ? caps.frameRate.max : null;
-                    const actualFps = settings && settings.frameRate ? settings.frameRate : null;
-
-                    if (maxCapFps !== null && maxCapFps < 55) {
-                        is60FpsSupported = false;
-                    } else if (targetFps === 60 && actualFps !== null && actualFps < 48) {
-                        is60FpsSupported = false;
-                    } else {
-                        is60FpsSupported = true;
-                    }
-
-                    if (!is60FpsSupported && targetFps === 60) {
-                        targetFps = 30;
-                        if (SCAN_RATES[scanRateIndex] > 30) {
-                            scanRateIndex = SCAN_RATES.indexOf(30);
-                        }
-                        showToast('Cihaz 60 FPS desteklemiyor, 30 FPS seçildi');
-                    }
-                    updateFpsButtonUI();
-                    updateScanRateLabel();
-                }
 
                 overlay.classList.add('hidden');
                 trackedFaces = [];
@@ -1496,9 +1419,8 @@
             if (!frame) return [];
             const { aw, ah, invScale } = frame;
 
-            const minConf = targetFps === 60 ? 0.22 : 0.25;
             const ssdOptions = new faceapi.SsdMobilenetv1Options({
-                minConfidence: minConf,
+                minConfidence: 0.25,
                 maxResults: 15
             });
 
@@ -1508,7 +1430,7 @@
             if (isTinyDetectorLoaded) {
                 const tinyOptions = new faceapi.TinyFaceDetectorOptions({
                     inputSize: 320,
-                    scoreThreshold: targetFps === 60 ? 0.26 : 0.30
+                    scoreThreshold: 0.30
                 });
                 const tinyChain = faceapi.detectAllFaces(aiFrameCanvas, tinyOptions).withFaceLandmarks();
                 tasks.push(withDescriptors ? tinyChain.withFaceDescriptors() : tinyChain);
@@ -1884,7 +1806,7 @@
         function startVideoRecording() {
             if (!cleanCanvas.width || !cleanCanvas.height) return;
 
-            const canvasStream = cleanCanvas.captureStream(targetFps);
+            const canvasStream = cleanCanvas.captureStream(30);
             if (currentStream) {
                 const audioTracks = currentStream.getAudioTracks();
                 audioTracks.forEach(track => canvasStream.addTrack(track));
