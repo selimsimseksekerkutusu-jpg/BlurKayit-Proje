@@ -230,9 +230,11 @@
 
         #videoElement {
             position: absolute;
-            width: 1px;
-            height: 1px;
-            opacity: 0;
+            top: 0;
+            left: 0;
+            width: 2px;
+            height: 2px;
+            opacity: 0.01;
             pointer-events: none;
         }
 
@@ -855,6 +857,10 @@
         const cleanCanvas = document.createElement('canvas');
         const cleanCtx = cleanCanvas.getContext('2d', { alpha: false });
 
+        // Stable 2D canvas buffer for AI inference (prevents WebGL texture errors on stream switch)
+        const aiFrameCanvas = document.createElement('canvas');
+        const aiFrameCtx = aiFrameCanvas.getContext('2d', { willReadFrequently: true });
+
         // Dedicated offscreen canvas for pixel-mosaic downsampling
         const mosaicCanvas = document.createElement('canvas');
         const mosaicCtx = mosaicCanvas.getContext('2d');
@@ -865,6 +871,9 @@
         let isModelsLoaded = false;
         let isTinyDetectorLoaded = false;
         let isDetecting = false;
+        let detectStartTime = 0;
+        let isCameraSwitching = false;
+        let cameraSessionId = 0;
         let cameraMode = 'photo';
         let showFaceBlocks = false;
 
@@ -996,6 +1005,10 @@
         }
 
         async function toggleTargetFps() {
+            if (isRecording) {
+                showToast('Kayıt sırasında FPS değiştirilemez');
+                return;
+            }
             if (targetFps === 30) {
                 if (!is60FpsSupported) {
                     showToast('Bu cihaz/kamera 60 FPS desteklemiyor');
@@ -1084,27 +1097,80 @@
             return str.replace(/[&<>"']/g, m => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[m]));
         }
 
-        // ================= CAMERA MANAGEMENT =================
+        // ================= CAMERA MANAGEMENT (NON-BLOCKING & SAFE SWITCH) =================
+        function withTimeout(promise, ms, errMsg) {
+            return new Promise((resolve, reject) => {
+                const timer = setTimeout(() => reject(new Error(errMsg)), ms);
+                promise.then(
+                    val => { clearTimeout(timer); resolve(val); },
+                    err => { clearTimeout(timer); reject(err); }
+                );
+            });
+        }
+
         async function startCamera() {
             const overlay = document.getElementById('startOverlay');
+            const session = ++cameraSessionId;
+            isCameraSwitching = true;
+            isDetecting = false;
+
+            if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+                isCameraSwitching = false;
+                overlay.classList.remove('hidden');
+                setStatus('HTTPS / Kamera Gerekli', 'error');
+                return;
+            }
+
             try {
                 if (currentStream) {
-                    currentStream.getTracks().forEach(track => track.stop());
+                    currentStream.getTracks().forEach(track => {
+                        try { track.stop(); } catch (_) {}
+                    });
+                    currentStream = null;
                 }
+                videoElement.srcObject = null;
+                await new Promise(r => setTimeout(r, 60));
+                if (session !== cameraSessionId) return;
 
-                const constraints = {
+                const primaryConstraints = {
                     audio: cameraMode === 'video',
                     video: {
                         facingMode: { ideal: facingMode },
                         width: { ideal: 1280 },
                         height: { ideal: 720 },
-                        frameRate: { ideal: targetFps, max: 60 }
+                        frameRate: { ideal: targetFps }
                     }
                 };
 
-                currentStream = await navigator.mediaDevices.getUserMedia(constraints);
+                let stream = null;
+                try {
+                    stream = await withTimeout(
+                        navigator.mediaDevices.getUserMedia(primaryConstraints),
+                        6000,
+                        'Kamera zaman aşımı'
+                    );
+                } catch (firstErr) {
+                    // Fallback to basic constraints if device rejects frameRate/resolution
+                    stream = await withTimeout(
+                        navigator.mediaDevices.getUserMedia({
+                            audio: cameraMode === 'video',
+                            video: { facingMode: { ideal: facingMode } }
+                        }),
+                        5000,
+                        'Kamera başlatılamadı'
+                    );
+                }
+
+                if (session !== cameraSessionId) {
+                    stream.getTracks().forEach(t => t.stop());
+                    return;
+                }
+
+                currentStream = stream;
                 videoElement.srcObject = currentStream;
-                await videoElement.play();
+
+                await withTimeout(videoElement.play(), 4000, 'Video oynatma zaman aşımı');
+                if (session !== cameraSessionId) return;
 
                 // Verify hardware 60 FPS support on active video track
                 const videoTrack = currentStream.getVideoTracks()[0];
@@ -1135,13 +1201,20 @@
 
                 overlay.classList.add('hidden');
                 trackedFaces = [];
+                lastScanTime = 0;
                 if (isModelsLoaded) {
                     setStatus(`Hazır • ${trackedFaces.length} Yüz`, 'ready');
                 }
             } catch (err) {
                 console.error('Kamera hatası:', err);
                 overlay.classList.remove('hidden');
-                setStatus('Kamera İzni Bekleniyor', 'error');
+                if (!isModelsLoaded) {
+                    setStatus('Kamera İzni Bekleniyor', 'error');
+                }
+            } finally {
+                if (session === cameraSessionId) {
+                    isCameraSwitching = false;
+                }
             }
         }
 
@@ -1162,8 +1235,9 @@
                 const s = document.createElement('script');
                 s.src = src;
                 s.async = true;
-                s.onload = () => resolve(true);
-                s.onerror = () => reject(new Error('Script yüklenemedi: ' + src));
+                const timer = setTimeout(() => reject(new Error('Script zaman aşımı: ' + src)), 8000);
+                s.onload = () => { clearTimeout(timer); resolve(true); };
+                s.onerror = () => { clearTimeout(timer); reject(new Error('Script yüklenemedi: ' + src)); };
                 document.head.appendChild(s);
             });
         }
@@ -1235,7 +1309,7 @@
                 return;
             }
             if (!isModelsLoaded || videoElement.readyState < 2) {
-                showToast('Kamera hazır değil');
+                showToast('Kamera veya yapay zekâ hazır değil');
                 return;
             }
 
@@ -1252,24 +1326,27 @@
                     showToast(prompts[sampleIdx]);
                 }
                 try {
-                    const detections = await faceapi
-                        .detectAllFaces(videoElement, new faceapi.SsdMobilenetv1Options({ minConfidence: 0.30 }))
-                        .withFaceLandmarks()
-                        .withFaceDescriptors();
+                    const frameInfo = prepareAiFrame();
+                    if (frameInfo) {
+                        const detections = await faceapi
+                            .detectAllFaces(aiFrameCanvas, new faceapi.SsdMobilenetv1Options({ minConfidence: 0.30 }))
+                            .withFaceLandmarks()
+                            .withFaceDescriptors();
 
-                    if (detections && detections.length > 0) {
-                        detections.sort((a, b) => (b.detection.box.width * b.detection.box.height) - (a.detection.box.width * a.detection.box.height));
-                        const desc = detections[0].descriptor;
-                        const isDiverse = collectedDescriptors.every(prev => faceapi.euclideanDistance(prev, desc) >= 0.045);
-                        if (collectedDescriptors.length === 0 || isDiverse) {
-                            collectedDescriptors.push(desc);
+                        if (detections && detections.length > 0) {
+                            detections.sort((a, b) => (b.detection.box.width * b.detection.box.height) - (a.detection.box.width * a.detection.box.height));
+                            const desc = detections[0].descriptor;
+                            const isDiverse = collectedDescriptors.every(prev => faceapi.euclideanDistance(prev, desc) >= 0.045);
+                            if (collectedDescriptors.length === 0 || isDiverse) {
+                                collectedDescriptors.push(desc);
+                            }
                         }
                     }
                 } catch (err) {
                     console.warn('Örnek alımı hatası:', err);
                 }
                 if (sampleIdx < 5) {
-                    await new Promise(r => setTimeout(r, 260));
+                    await new Promise(r => setTimeout(r, 240));
                 }
             }
 
@@ -1298,14 +1375,14 @@
 
         // ================= ANATOMICAL GEOMETRY & VALIDATION =================
         function isValidFaceBox(box, vw, vh) {
-            if (!box || box.width < 22 || box.height < 22) return false;
+            if (!box || box.width < 18 || box.height < 18) return false;
             const ratio = box.width / box.height;
             if (ratio < 0.35 || ratio > 2.2) return false;
             if (box.width > vw * 0.96 || box.height > vh * 0.96) return false;
             return true;
         }
 
-        function computeHeadYawRatio(landmarks, box) {
+        function computeHeadYawRatio(landmarks) {
             if (!landmarks) return 0;
             try {
                 const leftEye = landmarks.getLeftEye();
@@ -1315,7 +1392,7 @@
                     const lx = leftEye.reduce((s, p) => s + p.x, 0) / leftEye.length;
                     const rx = rightEye.reduce((s, p) => s + p.x, 0) / rightEye.length;
                     const eyeMidX = (lx + rx) / 2;
-                    const eyeSpan = Math.max(10, Math.abs(rx - lx));
+                    const eyeSpan = Math.max(8, Math.abs(rx - lx));
                     const noseTip = nose[Math.min(3, nose.length - 1)];
                     return Math.min(1.5, Math.abs(noseTip.x - eyeMidX) / eyeSpan);
                 }
@@ -1323,13 +1400,13 @@
             return 0;
         }
 
-        function computeFaceEllipseGeometry(box, landmarks) {
-            let cx = box.x + box.width / 2;
-            let cy = box.y + box.height / 2;
-            let rx = box.width * 0.52;
-            let ry = box.height * 0.62;
+        function computeFaceEllipseGeometry(box, landmarks, invScale) {
+            let cx = (box.x + box.width / 2) * invScale;
+            let cy = (box.y + box.height / 2) * invScale;
+            let rx = (box.width * 0.52) * invScale;
+            let ry = (box.height * 0.62) * invScale;
             let angle = 0;
-            const yawRatio = computeHeadYawRatio(landmarks, box);
+            const yawRatio = computeHeadYawRatio(landmarks);
 
             if (landmarks) {
                 try {
@@ -1349,10 +1426,10 @@
                         const jawLeft = jaw[0];
                         const jawRight = jaw[16];
                         const chin = jaw[8];
-                        const jawWidth = Math.hypot(jawRight.x - jawLeft.x, jawRight.y - jawLeft.y);
+                        const jawWidth = Math.hypot(jawRight.x - jawLeft.x, jawRight.y - jawLeft.y) * invScale;
                         rx = Math.max(rx, jawWidth * 0.54);
-                        cy = (box.y + chin.y) * 0.5;
-                        ry = Math.max(ry, Math.abs(chin.y - box.y) * 0.58);
+                        cy = ((box.y + chin.y) * 0.5) * invScale;
+                        ry = Math.max(ry, (Math.abs(chin.y - box.y) * 0.58) * invScale);
                     }
                 } catch (_) {}
             }
@@ -1394,22 +1471,46 @@
             return { label: bestLabel, score: bestScore };
         }
 
-        // ================= HYBRID FACE ANALYSIS LOOP =================
-        async function detectHybridFaces(withDescriptors, vw, ah) {
+        // ================= STABLE FRAME BUFFER & HYBRID ANALYSIS =================
+        function prepareAiFrame() {
+            const vw = videoElement.videoWidth;
+            const vh = videoElement.videoHeight;
+            if (!vw || !vh || videoElement.readyState < 2) return null;
+
+            const maxDim = 480;
+            const scale = Math.min(1, maxDim / Math.max(vw, vh));
+            const aw = Math.max(64, Math.round(vw * scale));
+            const ah = Math.max(64, Math.round(vh * scale));
+
+            if (aiFrameCanvas.width !== aw || aiFrameCanvas.height !== ah) {
+                aiFrameCanvas.width = aw;
+                aiFrameCanvas.height = ah;
+            }
+
+            aiFrameCtx.drawImage(videoElement, 0, 0, aw, ah);
+            return { aw, ah, invScale: 1 / scale };
+        }
+
+        async function detectHybridFaces(withDescriptors) {
+            const frame = prepareAiFrame();
+            if (!frame) return [];
+            const { aw, ah, invScale } = frame;
+
+            const minConf = targetFps === 60 ? 0.22 : 0.25;
             const ssdOptions = new faceapi.SsdMobilenetv1Options({
-                minConfidence: 0.25,
+                minConfidence: minConf,
                 maxResults: 15
             });
 
-            const ssdChain = faceapi.detectAllFaces(videoElement, ssdOptions).withFaceLandmarks();
+            const ssdChain = faceapi.detectAllFaces(aiFrameCanvas, ssdOptions).withFaceLandmarks();
             const tasks = [withDescriptors ? ssdChain.withFaceDescriptors() : ssdChain];
 
             if (isTinyDetectorLoaded) {
                 const tinyOptions = new faceapi.TinyFaceDetectorOptions({
                     inputSize: 320,
-                    scoreThreshold: 0.30
+                    scoreThreshold: targetFps === 60 ? 0.26 : 0.30
                 });
-                const tinyChain = faceapi.detectAllFaces(videoElement, tinyOptions).withFaceLandmarks();
+                const tinyChain = faceapi.detectAllFaces(aiFrameCanvas, tinyOptions).withFaceLandmarks();
                 tasks.push(withDescriptors ? tinyChain.withFaceDescriptors() : tinyChain);
             }
 
@@ -1417,18 +1518,18 @@
             const combined = [];
 
             for (const det of results[0]) {
-                if (isValidFaceBox(det.detection.box, vw, ah)) {
-                    combined.push(det);
+                if (isValidFaceBox(det.detection.box, aw, ah)) {
+                    combined.push({ det, invScale });
                 }
             }
 
             if (results[1]) {
                 for (const det of results[1]) {
                     const box = det.detection.box;
-                    if (!isValidFaceBox(box, vw, ah)) continue;
-                    const overlaps = combined.some(existing => computeBoxIoU(existing.detection.box, box) > 0.38);
+                    if (!isValidFaceBox(box, aw, ah)) continue;
+                    const overlaps = combined.some(item => computeBoxIoU(item.det.detection.box, box) > 0.38);
                     if (!overlaps) {
-                        combined.push(det);
+                        combined.push({ det, invScale });
                     }
                 }
             }
@@ -1437,12 +1538,20 @@
         }
 
         async function runFaceAnalysisCycle(now) {
-            if (!isModelsLoaded || isDetecting || videoElement.readyState < 2) return;
-            const vw = videoElement.videoWidth;
-            const vh = videoElement.videoHeight;
-            if (!vw || !vh) return;
+            if (!isModelsLoaded || isCameraSwitching || videoElement.readyState < 2) return;
+
+            // Watchdog: reset stuck lock if inference took > 1.5s
+            if (isDetecting) {
+                if ((now - detectStartTime) > 1500) {
+                    isDetecting = false;
+                } else {
+                    return;
+                }
+            }
 
             isDetecting = true;
+            detectStartTime = now;
+
             try {
                 const hasTrusted = trustedFaces.length > 0;
                 const needsDescriptorCheck = hasTrusted && (
@@ -1450,11 +1559,14 @@
                     trackedFaces.some(t => !t.isTrusted || (now - t.lastRecognized) >= RECOGNITION_RECHECK_MS)
                 );
 
-                const detections = await detectHybridFaces(needsDescriptorCheck, vw, vh);
+                const detections = await detectHybridFaces(needsDescriptorCheck);
+                if (isCameraSwitching) return;
+
                 const matchedTrackIds = new Set();
 
-                for (const det of detections) {
-                    const geom = computeFaceEllipseGeometry(det.detection.box, det.landmarks);
+                for (const item of detections) {
+                    const { det, invScale } = item;
+                    const geom = computeFaceEllipseGeometry(det.detection.box, det.landmarks, invScale);
 
                     let bestTrack = null;
                     let bestDist = Infinity;
@@ -1591,7 +1703,6 @@
             const sh = Math.min(frameH, Math.ceil(predY + boundR)) - sy;
             if (sw <= 4 || sh <= 4) return;
 
-            // Fine multi-piece pixel grid
             const blockSize = Math.max(8, Math.round(Math.max(rx, ry) * 0.14));
             const gridW = Math.max(6, Math.round(sw / blockSize));
             const gridH = Math.max(6, Math.round(sh / blockSize));
@@ -1601,13 +1712,11 @@
                 mosaicCanvas.height = gridH;
             }
 
-            // Step 1: Average facial features into low-res grid
             mosaicCtx.imageSmoothingEnabled = true;
             mosaicCtx.imageSmoothingQuality = 'high';
             mosaicCtx.clearRect(0, 0, gridW, gridH);
             mosaicCtx.drawImage(cleanCanvas, sx, sy, sw, sh, 0, 0, gridW, gridH);
 
-            // Step 2: Draw crisp, 100% opaque mosaic blocks inside anatomical face ellipse
             ctx.save();
             ctx.beginPath();
             ctx.ellipse(predX, predY, rx, ry, predAngle, 0, Math.PI * 2);
@@ -1624,7 +1733,7 @@
         function renderLoop(now) {
             requestAnimationFrame(renderLoop);
 
-            if (videoElement.readyState < 2 || !videoElement.videoWidth || !videoElement.videoHeight) {
+            if (isCameraSwitching || videoElement.readyState < 2 || !videoElement.videoWidth || !videoElement.videoHeight) {
                 return;
             }
 
@@ -1883,14 +1992,20 @@
             document.getElementById('mediaPreviewSheet').classList.add('open');
         }
 
-        // ================= INITIALIZATION =================
-        window.addEventListener('load', async () => {
+        // ================= IMMEDIATE INITIALIZATION =================
+        function initBlurKayitApp() {
             loadTrustedFacesFromStorage();
             updateScanRateLabel();
             requestAnimationFrame(renderLoop);
-            await startCamera();
-            await loadAiModels();
-        });
+            startCamera();
+            loadAiModels();
+        }
+
+        if (document.readyState === 'loading') {
+            document.addEventListener('DOMContentLoaded', initBlurKayitApp);
+        } else {
+            initBlurKayitApp();
+        }
     </script>
 </body>
 </html>
